@@ -90,4 +90,136 @@ curl -X DELETE "http://localhost:8000/org/delete?organization_name=Acme Global" 
    org_<slug> (per org)                (created on-demand)
 ```
 
----
+##System Architecture Diagram
+
+                           ┌─────────────────────────┐
+                           │        FastAPI          │
+                           │  Organization Service   │
+                           │─────────────────────────│
+                           │  • /org/create          │
+                           │  • /org/get             │
+                           │  • /org/update          │
+                           │  • /org/delete          │
+                           │  • /admin/login         │
+                           └──────────────┬──────────┘
+                                          │
+                     JWT Auth (Bearer)    │
+                                          │
+                           ┌──────────────▼───────────────┐
+                           │       Pydantic Models         │
+                           │  Request / Response Schemas   │
+                           └──────────────┬───────────────┘
+                                          │
+                                          │ Calls
+                                          ▼
+                           ┌──────────────────────────────┐
+                           │        OrgService Class       │
+                           │  (Business Logic Layer)       │
+                           │──────────────────────────────│
+                           │ • validate inputs             │
+                           │ • create org + admin          │
+                           │ • hash passwords (bcrypt)     │
+                           │ • login + JWT creation        │
+                           │ • update org + migrate data   │
+                           │ • delete org + collections    │
+                           └──────────────┬────────────────┘
+                                          │
+                                          │ Uses Motor (Async MongoDB)
+                                          ▼
+                         ┌─────────────────────────────────────┐
+                         │             MongoDB                 │
+                         │          (master_db)                │
+                         │─────────────────────────────────────│
+                         │ Collections:                        │
+                         │   • organizations                   │
+                         │   • users                           │
+                         │                                     │
+                         │ Dynamic Collections (per org):      │
+                         │   • org_acme                        │
+                         │   • org_acmeglobal                  │
+                         │   • org_<organization_name>         │
+                         └─────────────────────────────────────┘
+
+##Backend Architecture Diagram
+```
+┌──────────────────────────────────────────────────────────────┐
+│                          FastAPI App                         │
+└───────┬──────────────────────────────────────────────────────┘
+        │
+        ▼
+┌──────────────────────────────────────────────────────────────┐
+│ Routers                                                      │
+│  • auth.py  → /admin/login                                   │
+│  • org.py   → /org/create /get /update /delete               │
+└───────┬──────────────────────────────────────────────────────┘
+        │ Calls
+        ▼
+┌──────────────────────────────────────────────────────────────┐
+│ Services (Business Logic)                                    │
+│  • OrgService class                                           │
+│     - Create organization                                      │
+│     - Create dynamic collection                                │
+│     - Save admin (bcrypt hash)                                 │
+│     - JWT login                                                │
+│     - Update organization + migrate collections                │
+│     - Delete organization + collections                        │
+└───────┬──────────────────────────────────────────────────────┘
+        │ Uses
+        ▼
+┌──────────────────────────────────────────────────────────────┐
+│ Utils                                                         │
+│  • slugify organization name                                   │
+│  • build dynamic collection names                              │
+└───────┬──────────────────────────────────────────────────────┘
+        │
+        ▼
+┌──────────────────────────────────────────────────────────────┐
+│ Core                                                          │
+│  • config.py → env settings                                   │
+│  • security.py → bcrypt & JWT                                 │
+└───────┬──────────────────────────────────────────────────────┘
+        │
+        ▼
+┌──────────────────────────────────────────────────────────────┐
+│ MongoDB (Motor async driver)                                 │
+│  Databases:                                                  │
+│   master_db                                                   │
+│                                                             │
+│  Collections:                                                │
+│   • organizations                                             │
+│   • users                                                     │
+│   • org_<dynamic> (per each tenant)                           │
+└──────────────────────────────────────────────────────────────┘
+```
+##Multi-Tenant Data Flow Diagram
+
+               Client/Swagger UI
+                      │
+                      ▼
+          ┌──────────────────────────┐
+          │  POST /org/create        │
+          └──────────────┬──────────┘
+                         │
+                         ▼
+          ┌──────────────────────────┐
+          │ OrgService               │
+          │ - validate name          │
+          │ - hash admin password    │
+          │ - create metadata        │
+          │ - create tenant DB       │
+          └───────┬──────────────────┘
+                  │ Writes
+                  ▼
+          ┌──────────────────────────┐
+          │ master_db                │
+          │ collections:             │
+          │  organizations           │
+          │  users                   │
+          └───────┬──────────────────┘
+                  │ Creates
+                  ▼
+          ┌──────────────────────────┐
+          │ org_acme (tenant DB)     │
+          │ (or org_<name>)          │
+          └──────────────────────────┘
+
